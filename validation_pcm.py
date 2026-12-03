@@ -13,6 +13,11 @@ import argparse
 from _feature_extractors import init_spaghetti, pre_processing_phikon
 import numpy as np
 from tqdm import tqdm
+from image_perturbations import (
+    VALID_PERTURBATION_MODES,
+    apply_image_perturbation,
+    compute_dataset_pixel_reference,
+)
 
 def main():
     # seeds for reproducibility
@@ -33,8 +38,28 @@ def main():
     parser.add_argument("--shane_confluency_dataset", action="store_true", help="use the Confluency dataset from Shane instead of the livecell data")
     parser.add_argument('--name', type=str, default="gene_predictor", help='Name of the model for logging')
     parser.add_argument('--cell_type', type=str, default=None, help='Cell type of the image. Supply this if all cells are the same type.')
-    parser.add_argument('--if_scramble', action="store_true", help='Whether to scramble the input images for testing as a baseline.')
+    parser.add_argument('--if_scramble', action="store_true", help='Legacy flag: equivalent to --perturbation row_col when --perturbation is none.')
+    parser.add_argument(
+        '--perturbation',
+        type=str,
+        default="none",
+        choices=list(VALID_PERTURBATION_MODES),
+        help=(
+            'Image perturbation baseline mode: none (real images), '
+            'global_pixel (cross-image pixel permutation), '
+            'within_pixel (full 2D within-image pixel permutation), '
+            'phase_random (2D Fourier phase randomization), '
+            'hist_match (per-image quantile normalization preserving morphology), '
+            'row_col (legacy row/column permutation).'
+        ),
+    )
+    parser.add_argument('--perturbation_seed', type=int, default=42, help='Random seed for image perturbation baselines.')
     args = parser.parse_args()
+
+    effective_perturbation = args.perturbation
+    if args.if_scramble and effective_perturbation == "none":
+        effective_perturbation = "row_col"
+        print("Note: --if_scramble without --perturbation uses legacy 'row_col' scramble. Use --perturbation within_pixel for full 2D pixel permutation.")
     # check if the output directory exists
     if not os.path.exists(args.output_dir):
         os.makedirs(args.output_dir)
@@ -79,6 +104,15 @@ def main():
                                 bio_feature_size = 960, domain_feature_size = 64)
     model.freeze()
     model.eval()
+    ref_pool, ref_quantiles = None, None
+    if effective_perturbation in ("global_pixel", "hist_match"):
+        print(f"Computing dataset pixel reference for perturbation='{effective_perturbation}'...")
+        ref_pool, ref_quantiles = compute_dataset_pixel_reference(dataset, seed=args.perturbation_seed)
+        print(
+            f"Reference ready: pool={tuple(ref_pool.shape)}, "
+            f"mean={float(ref_pool.mean()):.4f}, std={float(ref_pool.std()):.4f}"
+        )
+
     # inference
     pred_L = []
     cell_type_L = []
@@ -87,14 +121,22 @@ def main():
     features_L = []
     img_exp_type_L = []
     exp_cell_L = []
-    for img, labels in tqdm(loader):
+    for img_idx, (img, labels) in enumerate(tqdm(loader)):
         img = img.to(model.device)
         if len(img.shape) > 4:
             img = img.squeeze(0)
-        pred = model(img, if_convert=not args.no_spaghetti, scramble=args.if_scramble) #shape: (n, num_genes)
+        if effective_perturbation != "none":
+            img = apply_image_perturbation(
+                img,
+                mode=effective_perturbation,
+                seed=args.perturbation_seed + img_idx,
+                reference_pool=ref_pool,
+                reference_quantiles=ref_quantiles,
+            )
+        pred = model(img, if_convert=not args.no_spaghetti, scramble=False) #shape: (n, num_genes)
         pred = pred.mean(dim=0, keepdim=True) #shape: (1, num_genes)
         # features
-        features = model.compute_feature(img, if_convert=not args.no_spaghetti, scramble=args.if_scramble) #shape: (n, feature_dim)
+        features = model.compute_feature(img, if_convert=not args.no_spaghetti, scramble=False) #shape: (n, feature_dim)
         features = features.mean(dim=0, keepdim=True) #shape: (1, feature_dim)
         pred_L.append(pred.cpu().numpy())
         features_L.append(features.cpu().numpy())
