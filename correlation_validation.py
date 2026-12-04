@@ -748,12 +748,14 @@ def _save_scope_altair(stats: dict, scope_label: str, gene_set_label: str, out_p
         })
         box_df["Spearman"] = np.round(box_df["Spearman"], 4)
         zero_rule = alt.Chart(pd.DataFrame({"y": [0.0]})).mark_rule(color="gray", strokeDash=[4, 4]).encode(y="y:Q")
-        box_layer = alt.Chart(box_df).mark_boxplot(size=55).encode(
-            x=alt.X("Type:N", sort=[pg_label, ps_label], title=None),
-            y=alt.Y("Spearman:Q", title="Spearman Correlation", scale=alt.Scale(domain=[-1.05, 1.05])),
-            color=alt.Color("Type:N", scale=alt.Scale(domain=[pg_label, ps_label], range=["steelblue", "darkorange"]), legend=None),
-        )
-        layers = [zero_rule, box_layer]
+        layers = [zero_rule]
+        if len(box_df) > 0:
+            box_layer = alt.Chart(box_df).mark_boxplot(size=55).encode(
+                x=alt.X("Type:N", sort=[pg_label, ps_label], title=None),
+                y=alt.Y("Spearman:Q", title="Spearman Correlation", scale=alt.Scale(domain=[-1.05, 1.05])),
+                color=alt.Color("Type:N", scale=alt.Scale(domain=[pg_label, ps_label], range=["steelblue", "darkorange"]), legend=None),
+            )
+            layers.append(box_layer)
         if len(ps_sp) > 0:
             ps_df = pd.DataFrame({
                 "Type": [ps_label] * len(ps_sp),
@@ -768,11 +770,15 @@ def _save_scope_altair(stats: dict, scope_label: str, gene_set_label: str, out_p
             layers.append(pts)
         pg_med = f"{np.median(pg_sp):.3f}" if len(pg_sp) > 0 else "N/A"
         ps_med = f"{np.median(ps_sp):.3f}" if len(ps_sp) > 0 else "N/A"
+        subtitle_p4 = (
+            f"Per-Gene med={pg_med} | Per-Sample med={ps_med}"
+            if len(box_df) > 0 else "No non-constant genes/samples to correlate"
+        )
         p4 = alt.layer(*layers).properties(
             width=360, height=280,
             title=alt.TitleParams(
                 text="(4) Per-Gene & Per-Sample Spearman Correlation",
-                subtitle=f"Per-Gene med={pg_med} | Per-Sample med={ps_med}",
+                subtitle=subtitle_p4,
             ),
         )
 
@@ -877,21 +883,101 @@ def plot_by_experiment_comparison(df_summary: pd.DataFrame, output_dir: str) -> 
                     "Metric": title,
                     "Value": round(float(val), 4),
                 })
-    with alt.themes.enable("publishTheme"):
-        long_df = pd.DataFrame(long_rows)
-        chart = alt.Chart(long_df).mark_bar().encode(
-            x=alt.X("Experiment:N", sort=scopes, title=None),
-            xOffset="Gene_Set:N",
-            y=alt.Y("Value:Q", title="Score"),
-            color=alt.Color("Gene_Set:N", scale=alt.Scale(domain=gene_sets, range=["steelblue", "crimson"])),
-            tooltip=["Experiment:N", "Gene_Set:N", "Metric:N", alt.Tooltip("Value:Q", format=".4f")],
-        ).properties(width=280, height=220).facet(
-            facet=alt.Facet("Metric:N", title=None, sort=[m[1] for m in metrics]),
-            columns=2,
-        ).resolve_scale(y="independent").properties(
-            title="Per-Experiment Performance: All Genes vs High-Confidence Genes"
-        )
-        chart.save(os.path.join(output_dir, "by_experiment_comparison.html"))
+    if long_rows:
+        with alt.themes.enable("publishTheme"):
+            long_df = pd.DataFrame(long_rows)
+            chart = alt.Chart(long_df).mark_bar().encode(
+                x=alt.X("Experiment:N", sort=scopes, title=None),
+                xOffset="Gene_Set:N",
+                y=alt.Y("Value:Q", title="Score"),
+                color=alt.Color("Gene_Set:N", scale=alt.Scale(domain=gene_sets, range=["steelblue", "crimson"])),
+                tooltip=["Experiment:N", "Gene_Set:N", "Metric:N", alt.Tooltip("Value:Q", format=".4f")],
+            ).properties(width=280, height=220).facet(
+                facet=alt.Facet("Metric:N", title=None, sort=[m[1] for m in metrics]),
+                columns=2,
+            ).resolve_scale(y="independent").properties(
+                title="Per-Experiment Performance: All Genes vs High-Confidence Genes"
+            )
+            chart.save(os.path.join(output_dir, "by_experiment_comparison.html"))
+
+
+def run_enrichr_analysis(
+    gene_list: list[str],
+    output_dir: str,
+    gene_sets: str = "GO_Biological_Process_2025",
+    cutoff: float = 0.25,
+    top_n: int = 20,
+) -> pd.DataFrame:
+    """Run EnrichR pathway enrichment on high-confidence varying genes and save plots/tables."""
+    enrichr_dir = os.path.join(output_dir, "enrichr_varying_genes")
+    os.makedirs(enrichr_dir, exist_ok=True)
+    if len(gene_list) == 0:
+        msg = "Skipping EnrichR: 0 high-confidence varying genes found."
+        print(msg)
+        with open(os.path.join(enrichr_dir, "enrichr_status.txt"), "w") as f:
+            f.write(msg + "\n")
+        return pd.DataFrame()
+
+    from gseapy import enrichr
+
+    enr_res = enrichr(
+        gene_list=gene_list,
+        gene_sets=gene_sets,
+        outdir=enrichr_dir,
+        cutoff=cutoff,
+        verbose=True,
+    )
+    results_df = enr_res.results
+    results_df.to_csv(os.path.join(enrichr_dir, "enrichr_varying_genes_results.csv"), index=False)
+
+    top_terms = results_df.sort_values("Combined Score", ascending=False)
+    top_terms = top_terms[(top_terms["Adjusted P-value"] < cutoff) & (top_terms["Combined Score"] > 0)]
+    top_terms.to_csv(os.path.join(enrichr_dir, "enrichr_varying_genes_significant.csv"), index=False)
+
+    status_msg = (
+        f"EnrichR gene_sets={gene_sets}, input_genes={len(gene_list)}, cutoff={cutoff}, "
+        f"total_terms={len(results_df)}, significant_positive_terms={len(top_terms)}"
+    )
+    print(status_msg)
+    with open(os.path.join(enrichr_dir, "enrichr_status.txt"), "w") as f:
+        f.write(status_msg + "\n")
+
+    if len(top_terms) > 0:
+        plot_terms = top_terms.head(top_n)
+        fig, ax = plt.subplots(figsize=(10, max(4.0, 0.35 * len(plot_terms) + 1.5)))
+        sns.barplot(x="Combined Score", y="Term", data=plot_terms, orient="h", color="indianred", ax=ax)
+        ax.set_title(f"Top Enriched Gene Sets ({gene_sets}, adj p < {cutoff})")
+        ax.set_xlabel("Combined Score")
+        ax.set_ylabel("Gene Set")
+        fig.tight_layout()
+        fig.savefig(os.path.join(enrichr_dir, "enrichr_GOprocess_varying_top.png"), dpi=150)
+        plt.close(fig)
+
+        with alt.themes.enable("publishTheme"):
+            altair_df = pd.DataFrame({
+                "Term": plot_terms["Term"].astype(str),
+                "Combined Score": np.round(plot_terms["Combined Score"].to_numpy(dtype=np.float64), 4),
+                "Adjusted P-value": plot_terms["Adjusted P-value"].to_numpy(dtype=np.float64),
+                "Overlap": plot_terms["Overlap"].astype(str),
+                "Genes": plot_terms["Genes"].astype(str),
+            })
+            chart = alt.Chart(altair_df).mark_bar().encode(
+                x=alt.X("Combined Score:Q", title="Combined Score"),
+                y=alt.Y("Term:N", sort="-x", title="Gene Set"),
+                color=alt.value("indianred"),
+                tooltip=[
+                    alt.Tooltip("Term:N"),
+                    alt.Tooltip("Combined Score:Q", format=".2f"),
+                    alt.Tooltip("Adjusted P-value:Q", format=".4g"),
+                    alt.Tooltip("Overlap:N"),
+                    alt.Tooltip("Genes:N"),
+                ],
+            ).properties(
+                title=f"Top Positively Enriched Gene Sets ({gene_sets}, adj p < {cutoff})"
+            ).interactive()
+            chart.save(os.path.join(enrichr_dir, "enrichr_GOprocess_varying_top_altair.html"))
+
+    return results_df
 
 
 def main():
@@ -905,6 +991,10 @@ def main():
     parser.add_argument('--n_permutations', type=int, default=10000, help='Number of sample permutations for varying genes')
     parser.add_argument('--seed', type=int, default=42, help='Random seed for permutation test')
     parser.add_argument('--alpha', type=float, default=0.05, help='BH FDR significance threshold')
+    parser.add_argument('--permute_image', action='store_true', help='Randomly permute image-level predictions before grouping as a baseline')
+    parser.add_argument('--enrichr_gene_sets', type=str, default='GO_Biological_Process_2025', help='EnrichR gene set library for high-confidence varying genes')
+    parser.add_argument('--enrichr_cutoff', type=float, default=0.25, help='EnrichR adjusted p-value cutoff')
+    parser.add_argument('--skip_enrichr', action='store_true', help='Skip EnrichR pathway enrichment analysis')
     args = parser.parse_args()
 
     os.makedirs(args.output, exist_ok=True)
@@ -917,6 +1007,11 @@ def main():
     gene_symbols_list = np.load(args.gene_list, allow_pickle=True).reshape(-1)
     pred_raw = np.load(args.pred_npy)
     exp_label = np.load(args.exp_label, allow_pickle=True).reshape(-1)
+    if args.permute_image:
+        rng_img = np.random.default_rng(args.seed + 1)
+        pred_raw = pred_raw[rng_img.permutation(pred_raw.shape[0])]
+        print(f"Permuted {pred_raw.shape[0]} image predictions with seed={args.seed + 1} (--permute_image).")
+
     pred_df = pd.DataFrame(pred_raw, columns=gene_symbols_list, index=exp_label).groupby(exp_label).mean()
     labels = pred_df.index.values
     gt_data_df = parse_gt_files(gt_files).reindex(labels)
@@ -939,6 +1034,23 @@ def main():
     )
     is_var = df_hc["Is_Varying"].to_numpy()
     hc_mask = df_hc["Is_High_Confidence"].to_numpy()
+
+    hc_varying_genes = df_hc[df_hc["Is_High_Confidence"] & df_hc["Is_Varying"]].sort_values(
+        by=["BH_Q_Value", "Error_Improvement"], ascending=[True, False]
+    )["Gene"].tolist()
+    enrichr_summary = "skipped"
+    if not args.skip_enrichr:
+        enr_df = run_enrichr_analysis(
+            hc_varying_genes,
+            args.output,
+            gene_sets=args.enrichr_gene_sets,
+            cutoff=args.enrichr_cutoff,
+        )
+        if len(hc_varying_genes) == 0:
+            enrichr_summary = "0 varying genes (skipped)"
+        else:
+            n_sig_terms = int(((enr_df["Adjusted P-value"] < args.enrichr_cutoff) & (enr_df["Combined Score"] > 0)).sum()) if len(enr_df) > 0 else 0
+            enrichr_summary = f"{n_sig_terms} significant terms ({args.enrichr_gene_sets}, adj p < {args.enrichr_cutoff})"
 
     gene_sets = [
         ("all_genes", np.ones(len(common_genes_ordered), dtype=bool)),
@@ -997,10 +1109,11 @@ def main():
     n_hc_nonvar = int(np.sum(hc_mask & (~is_var)))
     summary_lines = [
         "======================================== HIGH-CONFIDENCE GENE SUMMARY ========================================",
-        f"Samples = {gt_arr.shape[0]}, Common genes = {gt_arr.shape[1]}, n_permutations = {args.n_permutations}, seed = {args.seed}, BH alpha = {args.alpha}",
+        f"Samples = {gt_arr.shape[0]}, Common genes = {gt_arr.shape[1]}, n_permutations = {args.n_permutations}, seed = {args.seed}, BH alpha = {args.alpha}, permute_image = {args.permute_image}",
         f"Varying genes (std > 0 in GT & pred):        {n_hc_var} / {n_var} ({100.0 * n_hc_var / max(n_var, 1):.2f}%) high-confidence (Mean-Centered MAE perm BH < {args.alpha})",
         f"Non-varying genes (std == 0 in GT or pred):  {n_hc_nonvar} / {n_nonvar} ({100.0 * n_hc_nonvar / max(n_nonvar, 1):.2f}%) high-confidence (Expected random-gene error Wilcoxon BH < {args.alpha})",
         f"Total high-confidence genes:                 {int(np.sum(hc_mask))} / {len(hc_mask)} ({100.0 * np.mean(hc_mask):.2f}%)",
+        f"EnrichR (varying high-confidence genes):     {enrichr_summary}",
         "--- Evaluation Summary by Scope & Gene Set ---",
     ]
     for row in df_summary.itertuples(index=False):
