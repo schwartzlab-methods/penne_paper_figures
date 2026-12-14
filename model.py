@@ -5,6 +5,7 @@ import modules
 import pytorch_lightning as pl
 import random
 from modules import SpaghettiGenerator
+from image_perturbations import apply_image_perturbation
 
 class GeneExpPredVisiumHD(pl.LightningModule):
     def __init__(self, num_genes, 
@@ -224,8 +225,33 @@ class GeneExpPredVisiumHD(pl.LightningModule):
         hsic = (Kc * Lc).sum() / ((B - 1) ** 2)
         return hsic
 
-    def forward(self, x: torch.Tensor, if_convert: bool=False, if_normalize=True, 
-                input_feature=False, scramble=False) -> torch.Tensor:
+    def _maybe_perturb(
+        self,
+        x: torch.Tensor,
+        scramble: bool = False,
+        perturbation: str = "none",
+        perturbation_seed: int = 42,
+        reference_pool: torch.Tensor | None = None,
+        reference_quantiles: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Apply requested image perturbation or legacy scramble while preserving existing behavior."""
+        if perturbation != "none":
+            return apply_image_perturbation(
+                x,
+                mode=perturbation,
+                seed=perturbation_seed,
+                reference_pool=reference_pool,
+                reference_quantiles=reference_quantiles,
+            )
+        if scramble:
+            torch.manual_seed(42)
+            return x[:, :, torch.randperm(x.size(2)), :][:, :, :, torch.randperm(x.size(3))]
+        return x
+
+    def forward(self, x: torch.Tensor, if_convert: bool=False, if_normalize=True,
+                input_feature=False, scramble=False, perturbation: str="none",
+                perturbation_seed: int=42, reference_pool=None,
+                reference_quantiles=None) -> torch.Tensor:
         '''Forward pass for the model.
 
         Args:
@@ -245,10 +271,15 @@ class GeneExpPredVisiumHD(pl.LightningModule):
                 Output tensor of the gene expression inference in the shape of (batch_size, num_genes).
         '''
         # if_convert is used to determine whether to use the converter or not
-        torch.manual_seed(42)
         if not input_feature:
-            if scramble:
-                x = x[:, :, torch.randperm(x.size(2)), :][:, :, :, torch.randperm(x.size(3))]
+            x = self._maybe_perturb(
+                x,
+                scramble=scramble,
+                perturbation=perturbation,
+                perturbation_seed=perturbation_seed,
+                reference_pool=reference_pool,
+                reference_quantiles=reference_quantiles,
+            )
             if if_convert:
                 x = self.converter(x)
             x_converted = self.image_processor(x)      
@@ -266,8 +297,10 @@ class GeneExpPredVisiumHD(pl.LightningModule):
             x = torch.log2(x + 1)
         return x
     
-    def compute_feature(self, x: torch.Tensor, if_convert: bool=False, 
-                        if_translate: bool=True, if_ortho: bool=True, scramble=False) -> torch.Tensor:
+    def compute_feature(self, x: torch.Tensor, if_convert: bool=False,
+                        if_translate: bool=True, if_ortho: bool=True, scramble=False,
+                        perturbation: str="none", perturbation_seed: int=42,
+                        reference_pool=None, reference_quantiles=None) -> torch.Tensor:
         '''Compute feature representation for the input tensor.
 
         Args:
@@ -286,10 +319,15 @@ class GeneExpPredVisiumHD(pl.LightningModule):
             torch.Tensor: 
                 Feature representation of the input tensor in the shape of (batch_size, num_features).
         '''
-        torch.manual_seed(42)
         with torch.no_grad():
-            if scramble:
-                x = x[:, :, torch.randperm(x.size(2)), :][:, :, :, torch.randperm(x.size(3))]
+            x = self._maybe_perturb(
+                x,
+                scramble=scramble,
+                perturbation=perturbation,
+                perturbation_seed=perturbation_seed,
+                reference_pool=reference_pool,
+                reference_quantiles=reference_quantiles,
+            )
             if if_convert:
                 x = self.converter(x)
             x = self.image_processor(x)
@@ -306,7 +344,9 @@ class GeneExpPredVisiumHD(pl.LightningModule):
             return x
 
     def get_feature_before_output(self, x: torch.Tensor, if_convert: bool=False,
-                                if_translate: bool=True, if_ortho: bool=True, scramble=False) -> torch.Tensor:
+                                if_translate: bool=True, if_ortho: bool=True, scramble=False,
+                                perturbation: str="none", perturbation_seed: int=42,
+                                reference_pool=None, reference_quantiles=None) -> torch.Tensor:
         '''Get the feature representation before the output layer of the predictor.
 
         Args:
@@ -325,10 +365,15 @@ class GeneExpPredVisiumHD(pl.LightningModule):
             torch.Tensor: 
                 Feature representation before the output layer of the predictor in the shape of (batch_size, hidden_size).
         '''
-        torch.manual_seed(42)
         with torch.no_grad():
-            if scramble:
-                x = x[:, :, torch.randperm(x.size(2)), :][:, :, :, torch.randperm(x.size(3))]
+            x = self._maybe_perturb(
+                x,
+                scramble=scramble,
+                perturbation=perturbation,
+                perturbation_seed=perturbation_seed,
+                reference_pool=reference_pool,
+                reference_quantiles=reference_quantiles,
+            )
             if if_convert:
                 x = self.converter(x)
             x = self.image_processor(x)
@@ -338,9 +383,11 @@ class GeneExpPredVisiumHD(pl.LightningModule):
             out = self.predictor.get_feature_before_output(x)
         return out
 
-    def compute_gate(self, x: torch.Tensor, if_convert: bool=False, 
-                     if_translate: bool=True, if_ortho: bool=True, 
-                     input_feature: bool=False, scramble=False) -> torch.Tensor:
+    def compute_gate(self, x: torch.Tensor, if_convert: bool=False,
+                     if_translate: bool=True, if_ortho: bool=True,
+                     input_feature: bool=False, scramble=False,
+                     perturbation: str="none", perturbation_seed: int=42,
+                     reference_pool=None, reference_quantiles=None) -> torch.Tensor:
         '''Compute gating vector for the input tensor.
 
         Args:
@@ -360,10 +407,15 @@ class GeneExpPredVisiumHD(pl.LightningModule):
             torch.Tensor: 
                 Gating vector of the input tensor in the shape of (num_layers, batch_size, num_features).
         '''
-        torch.manual_seed(42)
         if not input_feature:
-            if scramble:
-                x = x[:, :, torch.randperm(x.size(2)), :][:, :, :, torch.randperm(x.size(3))]
+            x = self._maybe_perturb(
+                x,
+                scramble=scramble,
+                perturbation=perturbation,
+                perturbation_seed=perturbation_seed,
+                reference_pool=reference_pool,
+                reference_quantiles=reference_quantiles,
+            )
             if if_convert:
                 x = self.converter(x)
             x = self.image_processor(x)
@@ -378,9 +430,11 @@ class GeneExpPredVisiumHD(pl.LightningModule):
         x = self.predictor.get_gates(x)
         return x
 
-    def compute_domain_feature(self, x: torch.Tensor, if_convert: bool=False, 
-                                 if_translate: bool=True, if_ortho: bool=True, 
-                                 input_feature: bool=False, scramble=False) -> torch.Tensor:
+    def compute_domain_feature(self, x: torch.Tensor, if_convert: bool=False,
+                                 if_translate: bool=True, if_ortho: bool=True,
+                                 input_feature: bool=False, scramble=False,
+                                 perturbation: str="none", perturbation_seed: int=42,
+                                 reference_pool=None, reference_quantiles=None) -> torch.Tensor:
         '''Compute domain feature representation for the input tensor.
 
         Args:
@@ -399,10 +453,15 @@ class GeneExpPredVisiumHD(pl.LightningModule):
             torch.Tensor: 
                 Domain feature representation of the input tensor in the shape of (batch_size, num_features).
         '''
-        torch.manual_seed(42)
         if not input_feature:
-            if scramble:
-                x = x[:, :, torch.randperm(x.size(2)), :][:, :, :, torch.randperm(x.size(3))]
+            x = self._maybe_perturb(
+                x,
+                scramble=scramble,
+                perturbation=perturbation,
+                perturbation_seed=perturbation_seed,
+                reference_pool=reference_pool,
+                reference_quantiles=reference_quantiles,
+            )
             if if_convert:
                 x = self.converter(x)
             x = self.image_processor(x)

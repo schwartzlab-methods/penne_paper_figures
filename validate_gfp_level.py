@@ -433,8 +433,6 @@ def main():
             # order according to log2FC
             gt_marker_df.sort_values(by="log2FC", ascending=False, inplace=True)
             # get top and bottom genes as marker genes
-            # gt_marker_top = gt_marker_df.head(200)["gene_symbol"].values
-            # gt_marker_bottom = gt_marker_df.tail(200)["gene_symbol"].values
             gt_marker_top = gt_marker_df[gt_marker_df["log2FC"] > 6]["gene_symbol"].values
             gt_marker_bottom = gt_marker_df[gt_marker_df["log2FC"] < -6]["gene_symbol"].values
             all_markers = list(set(gt_marker_top).union(set(gt_marker_bottom)))
