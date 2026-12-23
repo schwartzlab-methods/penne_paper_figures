@@ -21,7 +21,7 @@ import altair as alt
 import gseapy as gp
 import numpy as np
 import pandas as pd
-from scipy.stats import false_discovery_control, t as student_t
+from scipy.stats import false_discovery_control, norm, t as student_t
 
 
 REPO_DIR = "/home/zf2dong/ric/codes/he_pcm_to_exp"
@@ -158,20 +158,29 @@ def save_chart_both(chart: alt.TopLevelMixin, stem: str, scale_factor: float = 3
 
 
 def load_nir_correlations() -> pd.DataFrame:
-    """Load NIR_only gene correlations and compute exact two-sided t-test p & BH Q."""
+    """Load NIR_only correlations with spatial patch-swap Z p-values (+ t-test q for EnrichR)."""
     df = pd.read_csv(PER_GENE_CSV)
     nir = df[df["Cohort"] == "NIR_only"].copy().reset_index(drop=True)
     r = nir["Partial_r_DensTime"].to_numpy(dtype=np.float64)
+
+    # Keep naive t-test BH Q strictly for existing EnrichR input lists
     t_stat = r * np.sqrt(DF_DOF / np.maximum(1.0 - r ** 2, 1e-12))
-    p_val = 2.0 * student_t.sf(np.abs(t_stat), DF_DOF)
-    bh_q = false_discovery_control(p_val, method="bh")
+    p_ttest = 2.0 * student_t.sf(np.abs(t_stat), DF_DOF)
+    bh_q_ttest = false_discovery_control(p_ttest, method="bh")
+
+    # Option 1: two-sided p-value from empirical within-(FOV, frame) spatial patch-swap Z
+    swap_z = nir["Spatial_Swap_Z_DensTime"].to_numpy(dtype=np.float64)
+    p_swap_z = 2.0 * norm.sf(np.abs(swap_z))
+    bh_q_swap_z = false_discovery_control(p_swap_z, method="bh")
 
     out = pd.DataFrame(
         {
             "gene": nir["Gene"].astype(str),
             "geminin_cor": r,
-            "p_val_from_corr": p_val,
-            "bh_q": bh_q,
+            "swap_z": swap_z,
+            "p_val_from_corr": p_swap_z,
+            "bh_q": bh_q_swap_z,
+            "bh_q_ttest": bh_q_ttest,
             "spatial_swap_bh_q": nir["Spatial_Swap_BH_Q_DensTime"].to_numpy(dtype=np.float64),
         }
     ).sort_values("geminin_cor", ascending=False).reset_index(drop=True)
@@ -180,8 +189,10 @@ def load_nir_correlations() -> pd.DataFrame:
     out[["gene", "geminin_cor", "p_val_from_corr"]].to_csv(csv_out, index=False)
     print(
         f"Saved: {csv_out} (rows={len(out)}, "
-        f"pos_sig={int(((out['geminin_cor'] > 0) & (out['bh_q'] < 0.05)).sum())}, "
-        f"neg_sig={int(((out['geminin_cor'] < 0) & (out['bh_q'] < 0.05)).sum())})"
+        f"swap_z_pos_sig={int(((out['geminin_cor'] > 0) & (out['bh_q'] < 0.05)).sum())}, "
+        f"swap_z_neg_sig={int(((out['geminin_cor'] < 0) & (out['bh_q'] < 0.05)).sum())}, "
+        f"ttest_pos_sig={int(((out['geminin_cor'] > 0) & (out['bh_q_ttest'] < 0.05)).sum())}, "
+        f"ttest_neg_sig={int(((out['geminin_cor'] < 0) & (out['bh_q_ttest'] < 0.05)).sum())})"
     )
     return out
 
@@ -313,25 +324,25 @@ def build_volcano_plot(corr_df: pd.DataFrame) -> None:
     ]
     df["Category"] = np.select(conds, [pos_lbl, neg_lbl], default=ns_lbl)
 
-    # Explicit non-overlapping label positions around the actual (geminin_cor, -log10 p) coordinates
+    # Explicit non-overlapping label positions around the actual (geminin_cor, -log10 p_swap_z) coordinates
     label_targets: dict[str, tuple[float, float, str]] = {
         # Positive arm (High-Geminin S/G2/M)
-        "ANAPC11": (0.060, 10.05, "left"),
-        "TUBB4B": (0.061, 9.10, "left"),
-        "DONSON": (0.060, 8.20, "left"),
-        "SPDL1": (0.059, 7.28, "left"),
-        "MELK": (0.058, 6.38, "left"),
-        "TOP2A": (0.057, 5.48, "left"),
-        "CDK2": (0.055, 4.58, "left"),
-        "PCNA": (0.053, 3.68, "left"),
-        "CCNB2": (0.050, 2.75, "left"),
+        "KCMF1": (0.061, 5.55, "left"),
+        "TUBB4B": (0.061, 5.05, "left"),
+        "DONSON": (0.061, 4.55, "left"),
+        "ANAPC11": (0.061, 4.05, "left"),
+        "SPDL1": (0.060, 3.55, "left"),
+        "TOP2A": (0.058, 3.05, "left"),
+        "CDK2": (0.056, 2.55, "left"),
+        "PCNA": (0.054, 2.05, "left"),
+        "CCNB2": (0.050, 1.55, "left"),
         # Negative arm (Low-Geminin G1 / Arrest / Stress)
-        "XAF1": (-0.060, 8.55, "right"),
-        "DRG2": (-0.060, 7.45, "right"),
-        "CDKN1A": (-0.058, 6.15, "right"),
-        "SQSTM1": (-0.055, 4.85, "right"),
-        "IFIH1": (-0.053, 3.70, "right"),
-        "ATF3": (-0.044, 2.45, "right"),
+        "XAF1": (-0.058, 5.05, "right"),
+        "DDA1": (-0.059, 4.45, "right"),
+        "SP100": (-0.059, 3.85, "right"),
+        "CDKN1A": (-0.058, 3.25, "right"),
+        "SQSTM1": (-0.055, 2.65, "right"),
+        "DRG2": (-0.058, 1.95, "right"),
     }
 
     lbl_rows = []
@@ -355,8 +366,8 @@ def build_volcano_plot(corr_df: pd.DataFrame) -> None:
     lbl_left = lbl_df[lbl_df["align"] == "right"].copy()
     lbl_right = lbl_df[lbl_df["align"] == "left"].copy()
 
-    x_dom = [-0.074, 0.078]
-    y_dom = [0.0, 10.65]
+    x_dom = [-0.072, 0.076]
+    y_dom = [0.0, 5.85]
 
     p_thresh = -np.log10(0.05)
     h_rule = alt.Chart(pd.DataFrame({"y": [p_thresh]})).mark_rule(
@@ -365,9 +376,19 @@ def build_volcano_plot(corr_df: pd.DataFrame) -> None:
     v_rule = alt.Chart(pd.DataFrame({"x": [0.0]})).mark_rule(
         strokeDash=[4, 4], color="#888888", strokeWidth=1.0
     ).encode(x="x:Q")
-    p_text = alt.Chart(pd.DataFrame({"x": [x_dom[0] + 0.002], "y": [p_thresh + 0.14], "t": ["p = 0.05"]})).mark_text(
+    p_text = alt.Chart(pd.DataFrame({"x": [x_dom[0] + 0.002], "y": [p_thresh + 0.08], "t": ["p = 0.05"]})).mark_text(
         align="left", baseline="bottom", fontSize=9.0, color="#555555", font="DejaVu Sans"
     ).encode(x="x:Q", y="y:Q", text="t:N")
+
+    sig_color = alt.Color(
+        "Category:N",
+        title="Correlation Significance",
+        scale=alt.Scale(
+            domain=[pos_lbl, neg_lbl, ns_lbl],
+            range=["#d62728", "#1f77b4", "#b0b0b0"],
+        ),
+        legend=alt.Legend(orient="top", direction="horizontal", titleOrient="left", columns=3),
+    )
 
     # Background non-labeled points + slightly emphasized labeled points
     df["is_labeled"] = df["gene"].isin(label_targets.keys())
@@ -380,22 +401,15 @@ def build_volcano_plot(corr_df: pd.DataFrame) -> None:
         ),
         y=alt.Y(
             "neg_log10_p:Q",
-            title="−log₁₀(p-value from correlation)",
+            title="−log₁₀(p-value from spatial patch-swap Z)",
             scale=alt.Scale(domain=y_dom, nice=False),
             axis=alt.Axis(grid=True, gridColor="#eeeeee", gridOpacity=0.8),
         ),
-        color=alt.Color(
-            "Category:N",
-            title="Correlation Significance",
-            scale=alt.Scale(
-                domain=[pos_lbl, neg_lbl, ns_lbl],
-                range=["#d62728", "#1f77b4", "#b0b0b0"],
-            ),
-            legend=alt.Legend(orient="top", direction="horizontal", titleOrient="left", columns=3),
-        ),
+        color=sig_color,
         tooltip=[
             alt.Tooltip("gene:N", title="Gene"),
             alt.Tooltip("geminin_cor:Q", title="geminin_cor (r)", format="+.5f"),
+            alt.Tooltip("swap_z:Q", title="Spatial Swap Z", format="+.3f"),
             alt.Tooltip("p_val_from_corr:Q", title="p_val_from_corr", format=".3e"),
             alt.Tooltip("bh_q:Q", title="BH Q-value", format=".3e"),
             alt.Tooltip("Category:N"),
@@ -407,17 +421,11 @@ def build_volcano_plot(corr_df: pd.DataFrame) -> None:
     ).encode(
         x="geminin_cor:Q",
         y="neg_log10_p:Q",
-        color=alt.Color(
-            "Category:N",
-            scale=alt.Scale(
-                domain=[pos_lbl, neg_lbl, ns_lbl],
-                range=["#d62728", "#1f77b4", "#b0b0b0"],
-            ),
-            legend=None,
-        ),
+        color=sig_color,
         tooltip=[
             alt.Tooltip("gene:N", title="Gene"),
             alt.Tooltip("geminin_cor:Q", title="geminin_cor (r)", format="+.5f"),
+            alt.Tooltip("swap_z:Q", title="Spatial Swap Z", format="+.3f"),
             alt.Tooltip("p_val_from_corr:Q", title="p_val_from_corr", format=".3e"),
             alt.Tooltip("bh_q:Q", title="BH Q-value", format=".3e"),
             alt.Tooltip("Category:N"),
@@ -449,7 +457,7 @@ def build_volcano_plot(corr_df: pd.DataFrame) -> None:
             height=450,
             title=alt.TitleParams(
                 text="Gene-Level Partial Correlation with Patch % Geminin+ (NIR, 778 HC Varying Genes)",
-                subtitle=f"n = 12,945 patches across 4 FOVs (df = {DF_DOF:,}) | {n_pos} positive, {n_neg} negative at BH Q < 0.05",
+                subtitle=f"Within-(FOV, frame) spatial patch-swap null (n = 12,945 patches, 4 FOVs) | {n_pos} positive, {n_neg} negative at BH Q < 0.05",
                 fontSize=13,
                 subtitleFontSize=10,
                 subtitleColor="#444444",
@@ -730,8 +738,8 @@ def main() -> None:
 
     corr_df = load_nir_correlations()
     bg_genes = corr_df["gene"].tolist()
-    pos_genes = corr_df[(corr_df["geminin_cor"] > 0) & (corr_df["bh_q"] < 0.05)]["gene"].tolist()
-    neg_genes = corr_df[(corr_df["geminin_cor"] < 0) & (corr_df["bh_q"] < 0.05)]["gene"].tolist()
+    pos_genes = corr_df[(corr_df["geminin_cor"] > 0) & (corr_df["bh_q_ttest"] < 0.05)]["gene"].tolist()
+    neg_genes = corr_df[(corr_df["geminin_cor"] < 0) & (corr_df["bh_q_ttest"] < 0.05)]["gene"].tolist()
 
     build_enrichr_barplot(
         gene_list=pos_genes,
